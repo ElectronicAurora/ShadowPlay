@@ -1,0 +1,601 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>皮影班 · 几何演示</title>
+<style>
+:root{--bg:#0e0b11;--panel:#1b161f;--line:#332b39;--gold:#e0b96a;--purple:#b07ad4;--text:#e8e0d0;--dim:#9a8f86}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(1200px 600px at 50% -10%,#241a20,#0c0a0e 60%);color:var(--text);font:14px/1.5 "Microsoft YaHei",system-ui,sans-serif}
+header{display:flex;align-items:center;gap:12px;padding:10px 18px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+h1{font-size:16px;margin:0;letter-spacing:2px;color:var(--gold);font-weight:600}
+.tag{font-size:12px;color:var(--dim)}
+.spacer{flex:1}
+button{background:#2a2230;color:var(--text);border:1px solid #4a3d52;border-radius:6px;padding:4px 10px;cursor:pointer;font:13px "Microsoft YaHei",sans-serif}
+button:hover{background:#3a2f42}
+button.on{border-color:var(--gold);color:var(--gold)}
+.wrap{display:flex;gap:14px;padding:14px 14px 0;flex-wrap:wrap;align-items:flex-start}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px}
+.card h2{font-size:12px;margin:0 0 6px;color:var(--dim);font-weight:400;letter-spacing:1px}
+canvas{display:block;max-width:100%}
+#hud{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12px;color:var(--dim)}
+.pill{border:1px solid #4a3d52;border-radius:999px;padding:2px 9px;color:var(--text)}
+#lampbar{width:110px;height:8px;background:#3a2230;border-radius:4px;overflow:hidden}
+#lampfill{height:100%;width:100%;background:linear-gradient(90deg,#ffd27a,#e08a3a);transition:width .15s}
+#readout{margin:0 14px;padding:10px}
+#log{padding:6px 16px 16px;color:var(--dim);font-size:12px;min-height:18px;white-space:pre-line}
+table{border-collapse:collapse;width:100%;font-size:12px}
+th,td{padding:3px 8px;border-top:1px solid #2a2330;text-align:left;white-space:nowrap}
+th{color:var(--dim);font-weight:400}
+.f{color:#8fd48f}.h{color:#e0c060}.i{color:#a79ad8}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11px;color:var(--dim);padding:0 16px 14px}
+.legend b{font-weight:400;color:var(--text)}
+</style>
+</head>
+<body>
+<header>
+  <h1>皮影班 · 几何演示</h1>
+  <span class="tag">幕后 10×3 → 幕布 16×9｜只演 §2–§5：投影、灯型、并集、三态、选敌</span>
+  <span class="spacer"></span>
+  <div id="hud">
+    <span>灯 L=<b id="lv">2</b></span>
+    <button id="lm">L −</button><button id="lp">L +</button>
+    <button id="tpt" class="on">点光</button><button id="tln">线光</button>
+    <span class="pill">油 <b id="oil">2</b></span>
+    <span>灯血</span><div id="lampbar"><div id="lampfill"></div></div>
+    <span id="lampnum">30/30</span>
+    <span class="pill">漏 <b id="leaks">0</b>/3</span>
+    <span class="pill" id="status">战斗中</span>
+    <button id="pause">暂停</button><button id="reset">重来</button>
+  </div>
+</header>
+
+<div class="wrap">
+  <div class="card"><h2>幕后（全知）：x 1–10，d 0 贴幕 / 2 贴灯｜灯在后方</h2><canvas id="bg"></canvas></div>
+  <div class="card"><h2>幕布（观众所见）：X 0–16，Y 0–9</h2><canvas id="scr"></canvas></div>
+</div>
+
+<div class="card" id="readout"></div>
+<div class="legend">
+  <span><b>完全可见</b> ≥70%（可被选中）</span>
+  <span><b>半可见</b> 30–70%（可被选中，−25% 伤害）</span>
+  <span><b>不可见</b> &lt;30%（单体不可选中）</span>
+  <span><b>叠</b> 两影完全重合，双方都不可见</span>
+  <span><b>红框</b> 亮相 1s</span>
+  <span><b>点光</b> 影宽 ×(1+0.5d)、影高 ×(1+0.25d)，影脚 +0.5d</span>
+  <span><b>线光</b> 宽高不变、影脚 0，只留斜向；同列不同深会叠</span>
+  <span><b>斜影</b> 离灯每远 1 列多斜 0.5d，2 列封顶</span>
+</div>
+<div id="log"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const BW=520, BH=252, SW=720, SH=481;
+function setup(cv,w,h){
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = w*dpr; cv.height = h*dpr;
+  cv.style.width = w+'px'; cv.style.height = h+'px';
+  const c = cv.getContext('2d'); c.setTransform(dpr,0,0,dpr,0,0);
+  return c;
+}
+const g = setup($('bg'), BW, BH);
+const s = setup($('scr'), SW, SH);
+
+const COL = { p:'#d8b26a', e:'#a878d8', text:'#efe6d4', dim:'#9a8f86' };
+const LAMP_MAX = 30;
+let units = [], L = 2, lampHp = 30, leaks = 0, oil = 2, lampType = 'point', t = 0, paused = false, over = null;
+let lampFlash = 0, floats = [], lampFloats = [], logs = [];
+let last = 0;
+
+function mk(name, side, x, d, hp, atk, itv, range, w, h, atkTimer){
+  return { id:name+side, name, side, x, d, hp, maxHp:hp, atk, itv, range, w, h,
+           atkTimer, moveTimer:0.8, revealUntil:0, rect:null, ratio:1, rawRatio:1,
+           state:'full', target:null, lampTarget:false, overlap:false, coverMap:{} };
+}
+
+function reset(){
+  units = [
+    mk('花脸','p',3,0,260,10,2.0,1,3,6,1.6),
+    mk('青衣','p',3,1,120,10,2.2,2,1,4,1.8),
+    mk('武生','p',5,1,220,28,1.5,2,2,4,1.2),
+    mk('末角','p',5,2,110,20,2.0,4,1,4,1.0),
+    mk('影卫','e',7,0,180,18,1.6,1,2,6,1.2),
+    mk('影兵','e',8,0,120,14,1.5,1,2,4,1.4),
+    mk('影弓','e',9,0,80,12,2.0,4,1,2,0.6),
+  ];
+  units.forEach((u,i)=>u.slot=i%3);
+  L = 2; lampHp = LAMP_MAX; leaks = 0; oil = 2; lampType = 'point'; t = 0; over = null; paused = false;
+  lampFlash = 0; floats = []; lampFloats = []; logs = [];
+  $('pause').textContent = '暂停'; $('pause').classList.remove('on');
+  $('lv').textContent = L; setStatus('战斗中'); syncTypeBtns();
+  addLog('开演：4 名我方 vs 3 名敌方。点光起手；换型 −1 油（正式：每幕限 1 次）。');
+  recompute(); updateHud(); updateReadout();
+}
+
+function addLog(msg){
+  logs.unshift(msg); logs = logs.slice(0,4);
+  $('log').textContent = logs.join('\n');
+}
+function setStatus(txt){ $('status').textContent = txt; }
+
+/* ---------- 几何 ---------- */
+function feet(u){ return lampType==='point' ? 0.5*u.d : 0; }
+function rawRect(u){
+  const dir = Math.sign(u.x - L);
+  const tier = Math.min(Math.abs(u.x - L), 2);   // 离灯 1 列 = 1 档（0.5d），≥2 列封顶（1d）
+  const X = u.x + dir * 0.5 * u.d * tier;
+  if(lampType==='line'){                        // 线光：等大贴地，只留斜向
+    return { x0:X - u.w/2, x1:X + u.w/2, y0:0, y1:u.h };
+  }
+  const y0 = 0.5 * u.d;               // 影脚 = |灯高 2| × (q−1)
+  const wS = 1 + 0.5 * u.d;           // 横向放大：1.0 / 1.5 / 2.0
+  const hQ = 1 + 0.25 * u.d;          // 纵向放大：1.0 / 1.25 / 1.5
+  return { x0:X - u.w*wS/2, x1:X + u.w*wS/2, y0, y1:y0 + u.h*hQ };
+}
+function anch(u){
+  const dir = Math.sign(u.x - L);
+  const tier = Math.min(Math.abs(u.x - L), 2);
+  return { x:u.x + dir*0.5*u.d*tier, y:feet(u) };
+}
+function dist(a,b){
+  const A = anch(a), B = anch(b);
+  return Math.hypot(A.x-B.x, A.y-B.y);
+}
+function clipRect(r){
+  const c = { x0:Math.max(0,r.x0), x1:Math.min(16,r.x1), y0:Math.max(0,r.y0), y1:Math.min(9,r.y1) };
+  return (c.x1>c.x0 && c.y1>c.y0) ? c : null;
+}
+
+function recompute(){
+  const alive = units.filter(u=>u.hp>0);
+  for(const u of alive){
+    u.rect = clipRect(rawRect(u));
+    u.coverMap = {}; u.rawRatio = 0; u.overlap = false;
+  }
+  // 精确并集：以所有矩形边界切网格，逐格判定（轴对齐矩形下无采样误差）
+  for(const u of alive){
+    if(!u.rect) continue;
+    const R=u.rect, xs=[R.x0,R.x1], ys=[R.y0,R.y1];
+    for(const v of alive){
+      if(v===u || !v.rect) continue;
+      const x0=Math.max(R.x0,v.rect.x0), x1=Math.min(R.x1,v.rect.x1);
+      const y0=Math.max(R.y0,v.rect.y0), y1=Math.min(R.y1,v.rect.y1);
+      if(x1>x0 && y1>y0){ xs.push(x0,x1); ys.push(y0,y1); }
+    }
+    const ux=[...new Set(xs)].sort((a,b)=>a-b);
+    const uy=[...new Set(ys)].sort((a,b)=>a-b);
+    let total=0, cov=0; const map={};
+    for(let i=0;i<ux.length-1;i++)for(let j=0;j<uy.length-1;j++){
+      const a=(ux[i+1]-ux[i])*(uy[j+1]-uy[j]);
+      if(a<=0) continue;
+      total+=a;
+      const cx=(ux[i]+ux[i+1])/2, cy=(uy[j]+uy[j+1])/2;
+      for(const v of alive){
+        if(v===u || !v.rect) continue;
+        if(cx>v.rect.x0 && cx<v.rect.x1 && cy>v.rect.y0 && cy<v.rect.y1){
+          cov+=a; map[v.id]=(map[v.id]||0)+a; break;
+        }
+      }
+    }
+    u.rawRatio = total ? 1-cov/total : 0;
+    u.coverMap = map;
+  }
+  for(let i=0;i<alive.length;i++)for(let j=i+1;j<alive.length;j++){
+    const a=alive[i], b=alive[j];
+    if(!a.rect || !b.rect) continue;
+    if(Math.abs(a.rect.x0-b.rect.x0)<.01 && Math.abs(a.rect.x1-b.rect.x1)<.01 &&
+       Math.abs(a.rect.y0-b.rect.y0)<.01 && Math.abs(a.rect.y1-b.rect.y1)<.01){
+      a.overlap = true; b.overlap = true;
+    }
+  }
+  for(const u of alive){
+    if(u.revealUntil > t){ u.state='full'; u.ratio=1; continue; }
+    u.ratio = u.rawRatio;
+    u.state = u.ratio>=0.7 ? 'full' : u.ratio>=0.3 ? 'half' : 'invis';
+  }
+}
+
+/* ---------- 战斗 ---------- */
+function pickTarget(u){
+  const cands = units.filter(v=>v.hp>0 && v.side!==u.side && v.state!=='invis' && dist(u,v)<=u.range+1e-9);
+  if(!cands.length) return null;
+  const rank = { full:0, half:1 };
+  cands.sort((a,b)=> rank[a.state]-rank[b.state] || dist(u,a)-dist(u,b) || a.hp-b.hp);
+  return cands[0];
+}
+
+function update(dt){
+  t += dt;
+  for(const u of units) if(u.hp>0) u.target = pickTarget(u);
+  for(const u of units){
+    if(u.hp<=0) continue;
+    u.lampTarget = (u.name==='影弓' && !u.target && lampHp>0);
+    u.atkTimer -= dt; u.moveTimer -= dt;
+
+    if(u.atkTimer<=0){
+      if(u.target){ attack(u,u.target); }
+      else if(u.name==='影弓'){ shootLamp(u); }
+      else u.atkTimer = 0.2;
+    }
+    if(u.moveTimer<=0){
+      if(!u.target && u.name!=='影弓') tryMove(u);
+      u.moveTimer = 0.8;
+    }
+  }
+  units = units.filter(u=>u.hp>0);
+  if(lampHp<=0) over = 'lose';
+  else if(!units.some(u=>u.side==='p')) over = 'lose';
+  else if(!units.some(u=>u.side==='e')) over = 'win';
+  if(over) setStatus(over==='win'?'胜：清场':'负：'+(lampHp<=0?'灯灭':'全灭'));
+  lampFlash = Math.max(0, lampFlash-dt);
+  for(const f of floats){ f.life -= dt; f.y += 26*dt; }
+  floats = floats.filter(f=>f.life>0);
+  for(const f of lampFloats){ f.life -= dt; f.y -= 18*dt; }
+  lampFloats = lampFloats.filter(f=>f.life>0);
+  recompute();
+  updateHud();
+}
+
+function attack(u, tgt){
+  if(u.hp<=0 || tgt.hp<=0) return;
+  const dmg = u.atk * (tgt.state==='half' ? 0.75 : 1);
+  tgt.hp -= dmg;
+  addFloat(tgt, Math.round(dmg), u.side==='p' ? '#8a5a10' : '#a02020');
+  u.revealUntil = t + 1.0;
+  u.atkTimer = u.itv;
+  addLog(`${u.name} → ${tgt.name}${tgt.state==='half'?'（擦边 −25%）':''} −${Math.round(dmg)}`);
+  if(tgt.hp<=0){ tgt.hp=0; addFloat(tgt,'×','#12100f'); addLog(`${tgt.name} 倒下，全场重算影。`); }
+}
+
+function shootLamp(u){
+  lampHp = Math.max(0, lampHp-12);
+  u.atkTimer = u.itv;
+  lampFlash = 0.4;
+  addFloatLamp('-12');
+  addLog('影弓射程内没有可选中目标 → 瞄灯 −12（6 DPS）');
+}
+
+function tryMove(u){
+  const dir = u.side==='p' ? 1 : -1;
+  const nx = u.x + dir;
+  if(u.side==='e' && nx<=0){
+    units = units.filter(v=>v!==u);
+    lampHp = Math.max(0, lampHp-10);
+    leaks++; lampFlash = 0.6;
+    addFloatLamp('-10');
+    addLog(`${u.name} 漏到 x=0 → 灯 −10（漏 ${leaks}/3）`);
+    return;
+  }
+  const opts = [[nx,u.d],[u.x,u.d-1],[u.x,u.d+1]];
+  for(const [x,d] of opts){
+    if(x<1 || x>10 || d<0 || d>2) continue;
+    if(!units.some(v=>v.hp>0 && v.x===x && v.d===d)){
+      u.x=x; u.d=d;
+      recompute();
+      return;
+    }
+  }
+}
+
+function addFloat(u,text,color){
+  const a = anch(u);
+  floats.push({ x:a.x, y:a.y, text, color, life:0.9 });
+}
+function addFloatLamp(text){
+  lampFloats.push({ text, y:34, life:1.1 });
+}
+
+/* ---------- 绘制：幕后 ---------- */
+const bCW=46, bCH=54, bOX=36, bOY=48;
+function rr(c,x,y,w,h,r){
+  c.beginPath();
+  c.moveTo(x+r,y); c.lineTo(x+w-r,y); c.quadraticCurveTo(x+w,y,x+w,y+r);
+  c.lineTo(x+w,y+h-r); c.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+  c.lineTo(x+r,y+h); c.quadraticCurveTo(x,y+h,x,y+h-r);
+  c.lineTo(x,y+r); c.quadraticCurveTo(x,y,x+r,y);
+  c.closePath();
+}
+
+function drawBG(){
+  g.clearRect(0,0,BW,BH);
+  g.fillStyle='#15111a'; g.fillRect(0,0,BW,BH);
+  const lampX = bOX + (L-0.5)*bCW, lampY = 14;
+
+  g.font='10px sans-serif'; g.fillStyle='#7d7280'; g.textAlign='center';
+  for(let x=1;x<=10;x++) g.fillText(x, bOX+(x-1)*bCW+bCW/2, bOY-9);
+  g.textAlign='left'; g.fillStyle='#7d7280';
+  ['d2 灯','d1','d0 幕'].forEach((s,i)=>g.fillText(s, 4, bOY+i*bCH+bCH/2+3));
+
+  for(let x=1;x<=10;x++)for(let d=0;d<=2;d++){
+    const px=bOX+(x-1)*bCW, py=bOY+(2-d)*bCH;
+    g.strokeStyle='#2b2433'; g.lineWidth=1;
+    g.strokeRect(px+.5,py+.5,bCW-1,bCH-1);
+  }
+  g.strokeStyle='#4a3d52'; g.beginPath();
+  g.moveTo(bOX+5*bCW,bOY); g.lineTo(bOX+5*bCW,bOY+3*bCH); g.stroke();
+  g.fillStyle='#6d6270'; g.textAlign='center'; g.font='10px sans-serif';
+  g.fillText('我方 x1–5', bOX+2.5*bCW, bOY+3*bCH+15);
+  g.fillText('敌方 x6–10', bOX+7.5*bCW, bOY+3*bCH+15);
+
+  // 瞄灯指示（灯在幕后，观众看不见）
+  for(const u of units){
+    if(u.hp<=0 || !u.lampTarget) continue;
+    const cx=bOX+(u.x-1)*bCW+bCW/2, cy=bOY+(2-u.d)*bCH+bCH/2;
+    g.strokeStyle='rgba(200,30,30,.7)'; g.lineWidth=1.4; g.setLineDash([4,3]);
+    g.beginPath(); g.moveTo(cx,cy); g.lineTo(lampX,lampY); g.stroke();
+    g.setLineDash([]);
+    g.fillStyle='#c06060'; g.font='9px "Microsoft YaHei"'; g.textAlign='center';
+    g.fillText('瞄灯', (cx+lampX)/2, (cy+lampY)/2 - 4);
+  }
+
+  // 灯：只在幕后画
+  g.strokeStyle='rgba(120,90,50,.55)'; g.lineWidth=1;
+  g.beginPath(); g.moveTo(bOX, lampY); g.lineTo(bOX+10*bCW, lampY); g.stroke();
+  if(lampType==='point'){
+    const glow = g.createRadialGradient(lampX,lampY,2,lampX,lampY,40);
+    glow.addColorStop(0,'rgba(255,210,122,.8)'); glow.addColorStop(1,'rgba(255,210,122,0)');
+    g.fillStyle=glow; g.beginPath(); g.arc(lampX,lampY,40,0,7); g.fill();
+    g.fillStyle = lampFlash>0 ? '#fff8e0' : '#ffd27a';
+    g.beginPath(); g.arc(lampX,lampY,7,0,7); g.fill();
+    g.strokeStyle='#8a5a20'; g.lineWidth=1.5; g.stroke();
+  } else {
+    const lg = g.createLinearGradient(lampX-16,0,lampX+16,0);
+    lg.addColorStop(0,'rgba(255,210,122,0)'); lg.addColorStop(.5,'rgba(255,210,122,.55)'); lg.addColorStop(1,'rgba(255,210,122,0)');
+    g.fillStyle=lg; g.fillRect(lampX-16, bOY, 32, 3*bCH);
+    g.fillStyle = lampFlash>0 ? '#fff8e0' : '#ffd27a';
+    g.fillRect(lampX-3, bOY, 6, 3*bCH);
+    g.strokeStyle='#8a5a20'; g.lineWidth=1.5; g.strokeRect(lampX-3, bOY, 6, 3*bCH);
+  }
+  g.fillStyle='rgba(0,0,0,.18)'; g.fillRect(lampX-22, lampY+10, 44, 4);
+  g.fillStyle='#c86a1e'; g.fillRect(lampX-22, lampY+10, 44*Math.max(0,lampHp/LAMP_MAX), 4);
+  g.fillStyle='#c9a35a'; g.font='10px "Microsoft YaHei"'; g.textAlign='left';
+  g.fillText(lampType==='point'?'灯（点）':'灯槽（沿纵深）', 8, lampY+4);
+
+  for(const u of units){
+    if(u.hp<=0) continue;
+    const px=bOX+(u.x-1)*bCW+4, py=bOY+(2-u.d)*bCH+4, w=bCW-8, h=bCH-8;
+    g.globalAlpha = u.state==='invis' ? 0.45 : 1;
+    g.fillStyle = u.side==='p' ? '#3a2f22' : '#2e2438';
+    rr(g,px,py,w,h,6); g.fill();
+    g.lineWidth = (u.revealUntil>t) ? 2.4 : 1.2;
+    g.strokeStyle = (u.revealUntil>t) ? '#ff5a5a' : (u.side==='p' ? COL.p : COL.e);
+    rr(g,px,py,w,h,6); g.stroke();
+
+    g.fillStyle=COL.text; g.font='12px "Microsoft YaHei"'; g.textAlign='center';
+    g.fillText(u.name, px+w/2, py+16);
+    g.fillStyle='#a99c94'; g.font='9px sans-serif';
+    g.fillText(`${u.w}×${u.h}`, px+w/2, py+28);
+
+    g.fillStyle='#0d0b10'; g.fillRect(px+4, py+h-8, w-8, 4);
+    g.fillStyle = u.side==='p' ? '#c9a35a' : '#9660c0';
+    g.fillRect(px+4, py+h-8, (w-8)*Math.max(0,u.hp/u.maxHp), 4);
+
+    const label = u.overlap ? '叠' : u.state==='full' ? '全' : u.state==='half' ? '半' : '影';
+    const col = u.overlap ? '#e05a5a' : u.state==='full' ? '#6cbf6c' : u.state==='half' ? '#d8b24a' : '#8f7ad8';
+    g.fillStyle=col; rr(g,px+w-15,py+2,13,12,3); g.fill();
+    g.fillStyle='#12100f'; g.font='9px sans-serif';
+    g.fillText(label, px+w-8.5, py+11);
+    g.globalAlpha=1;
+  }
+
+  // 灯的浮字
+  g.textAlign='center'; g.font='bold 12px "Microsoft YaHei"';
+  for(const f of lampFloats){
+    g.globalAlpha = Math.min(1, f.life*2);
+    g.fillStyle='#d87a2a';
+    g.fillText(f.text, lampX, f.y);
+    g.globalAlpha=1;
+  }
+}
+
+/* ---------- 绘制：幕布 ---------- */
+const sCell=43, sOX=30, sOY=44;
+function pxX(X){ return sOX + X*sCell; }
+function pxY(Y){ return sOY + (9-Y)*sCell; }
+
+function drawSC(){
+  s.clearRect(0,0,SW,SH);
+  const grad = s.createLinearGradient(0,0,0,SH);
+  grad.addColorStop(0,'#f0e4c9'); grad.addColorStop(1,'#ddcba7');
+  s.fillStyle=grad; s.fillRect(0,0,SW,SH);
+
+  // 幕框
+  s.strokeStyle='rgba(70,50,30,.4)'; s.lineWidth=2;
+  s.strokeRect(sOX, sOY, 16*sCell, 9*sCell);
+  s.strokeStyle='rgba(70,50,30,.12)'; s.lineWidth=1;
+  for(let i=0;i<=16;i++){
+    s.beginPath(); s.moveTo(pxX(i),sOY); s.lineTo(pxX(i),sOY+9*sCell); s.stroke();
+  }
+  for(let j=0;j<=9;j++){
+    s.beginPath(); s.moveTo(sOX,pxY(j)); s.lineTo(sOX+16*sCell,pxY(j)); s.stroke();
+  }
+
+  // 幕布上没有灯：观众只看到影
+
+  // 影块（大的先画）
+  const sorted = units.slice().sort((a,b)=>{
+    const A=a.rect?(a.rect.x1-a.rect.x0)*(a.rect.y1-a.rect.y0):0;
+    const B=b.rect?(b.rect.x1-b.rect.x0)*(b.rect.y1-b.rect.y0):0;
+    return B-A;
+  });
+  for(const u of sorted){
+    if(u.hp<=0 || !u.rect) continue;
+    const r=u.rect;
+    const x=pxX(r.x0), y=pxY(r.y1), w=(r.x1-r.x0)*sCell, h=(r.y1-r.y0)*sCell;
+    const base = u.side==='p' ? '216,178,106' : '168,120,216';
+    const alpha = u.state==='full' ? .34 : u.state==='half' ? .28 : .18;
+    s.fillStyle=`rgba(${base},${alpha})`;
+    s.fillRect(x,y,w,h);
+
+    s.save(); s.beginPath(); s.rect(x,y,w,h); s.clip();
+    s.strokeStyle = u.state==='full' ? 'rgba(60,40,70,.14)' : 'rgba(60,40,70,.26)';
+    s.lineWidth=1;
+    const gap = u.state==='invis' ? 4 : 7;
+    for(let k=-h;k<w;k+=gap){
+      s.beginPath(); s.moveTo(x+k,y+h); s.lineTo(x+k+h,y); s.stroke();
+    }
+    s.restore();
+
+    const reveal = u.revealUntil>t;
+    s.setLineDash(reveal?[] : u.state==='full'?[] : u.state==='half'?[6,3]:[1.5,3]);
+    s.lineWidth = reveal ? 3 : 1.6;
+    s.strokeStyle = reveal ? 'rgba(220,40,40,.95)'
+                  : u.overlap ? 'rgba(200,50,50,.8)'
+                  : u.state==='full' ? 'rgba(50,35,20,.7)'
+                  : u.state==='half' ? 'rgba(50,35,20,.5)'
+                  : 'rgba(50,35,20,.3)';
+    s.strokeRect(x,y,w,h);
+    s.setLineDash([]);
+
+    // 影脚线
+    s.strokeStyle='rgba(255,255,255,.75)'; s.lineWidth=1.5;
+    s.beginPath(); s.moveTo(x+2,y+h-1); s.lineTo(x+w-2,y+h-1); s.stroke();
+
+    const txt = u.name + (reveal ? ' 亮相' : ' ' + Math.round(u.ratio*100) + '%');
+    s.font='10px "Microsoft YaHei"'; s.textAlign='left';
+    const tw = s.measureText(txt).width;
+    const tx = Math.min(x+3, sOX+16*sCell-tw-11);
+    const ty = Math.min(y+3+((u.slot||0)*13), sOY+9*sCell-17);
+    s.fillStyle='rgba(30,20,10,.72)';
+    s.fillRect(tx, ty, tw+8, 14);
+    s.fillStyle = reveal ? '#ffd0c0' : '#f7ecd4';
+    s.fillText(txt, tx+4, ty+10);
+    s.textAlign='center';
+  }
+
+  // 描点与目标线
+  for(const u of units){
+    if(u.hp<=0) continue;
+    const a=anch(u), ax=pxX(a.x), ay=pxY(a.y);
+    if(u.target && u.target.hp>0){
+      const b=anch(u.target);
+      s.strokeStyle='rgba(160,40,40,.35)'; s.lineWidth=1;
+      s.beginPath(); s.moveTo(ax,ay); s.lineTo(pxX(b.x),pxY(b.y)); s.stroke();
+    }
+    s.fillStyle = u.side==='p' ? '#7a5a20' : '#5a2a80';
+    s.beginPath(); s.arc(ax,ay,3,0,7); s.fill();
+    s.strokeStyle='rgba(255,255,255,.8)'; s.lineWidth=1; s.stroke();
+
+    if(u.target && u.target.hp>0 && u.atk>0){
+      s.fillStyle='rgba(30,20,10,.55)'; s.font='9px sans-serif'; s.textAlign='left';
+      s.fillText('射程 '+u.range, ax+6, ay-6);
+    }
+  }
+
+  // 浮字
+  s.textAlign='center'; s.font='bold 13px "Microsoft YaHei"';
+  for(const f of floats){
+    s.globalAlpha = Math.min(1, f.life*2);
+    s.fillStyle=f.color;
+    s.fillText(f.text, pxX(f.x), pxY(f.y));
+    s.globalAlpha=1;
+  }
+
+  // 灯轨：光源在台面下 2 格（观众看不见灯，玩家看得见）
+  const railY = sOY + 9*sCell + 14, lx = pxX(L-0.5);
+  s.strokeStyle='rgba(120,90,50,.3)'; s.lineWidth=1;
+  s.beginPath(); s.moveTo(sOX, railY); s.lineTo(sOX+16*sCell, railY); s.stroke();
+  const glow = s.createRadialGradient(lx,railY,1,lx,railY,26);
+  glow.addColorStop(0,'rgba(255,200,110,.5)'); glow.addColorStop(1,'rgba(255,200,110,0)');
+  s.fillStyle=glow; s.beginPath(); s.arc(lx,railY,26,0,7); s.fill();
+  s.fillStyle = lampFlash>0 ? '#fff2cc' : '#f0b040';
+  if(lampType==='point'){ s.beginPath(); s.arc(lx,railY,5,0,7); s.fill(); s.strokeStyle='#8a5a20'; s.lineWidth=1; s.stroke(); }
+  else { s.fillRect(lx-9, railY-2.5, 18, 5); s.strokeStyle='#8a5a20'; s.lineWidth=1; s.strokeRect(lx-9, railY-2.5, 18, 5); }
+  s.fillStyle='rgba(90,70,45,.8)'; s.font='9px "Microsoft YaHei"'; s.textAlign='right';
+  s.fillText(`灯 L=${L} · 台面下 2 格 · ${lampType==='point'?'点光':'线光'}`, sOX+16*sCell, railY-9);
+
+  // 幕外提示
+  s.fillStyle='rgba(60,45,30,.5)'; s.font='10px "Microsoft YaHei"'; s.textAlign='left';
+  const shape = lampType==='point'
+    ? '点光：影脚 0.5d ｜ 宽 w·s、s=1+0.5d ｜ 高 h·q、q=1+0.25d'
+    : '线光：影脚 0 ｜ 宽 w、高 h（不放大）';
+  s.fillText(shape + ' ｜ 斜 0.5d×min(|x−L|,2) ｜ 超框裁掉、不计可见度', 12, SH-8);
+}
+
+/* ---------- HUD / 读数 ---------- */
+function updateHud(){
+  $('lv').textContent = L;
+  $('lampnum').textContent = Math.max(0,Math.round(lampHp))+'/'+LAMP_MAX;
+  $('lampfill').style.width = Math.max(0,lampHp/LAMP_MAX*100)+'%';
+  $('leaks').textContent = leaks;
+  $('oil').textContent = oil;
+}
+
+const STATE_TXT = { full:'完全可见', half:'半可见', invis:'不可见' };
+function updateReadout(){
+  const nameById = {};
+  for(const u of units) nameById[u.id]=u.name;
+  let html = '<table><tr><th>单位</th><th>阵营</th><th>x,d</th><th>影区间 X</th><th>幕上 w×h</th><th>可见度</th><th>状态</th><th>被谁遮</th></tr>';
+  for(const u of units){
+    if(u.hp<=0) continue;
+    const r = rawRect(u);
+    const sw = lampType==='point' ? u.w*(1+0.5*u.d) : u.w;
+    const sh = lampType==='point' ? u.h*(1+0.25*u.d) : u.h;
+    const cls = u.state==='full'?'f':u.state==='half'?'h':'i';
+    const st = (u.overlap ? '叠影' : STATE_TXT[u.state]) + (u.revealUntil>t?'（亮相）':'');
+    const top = Object.entries(u.coverMap).sort((a,b)=>b[1]-a[1])[0];
+    const topTxt = top ? `${nameById[top[0]]||top[0]}` : '—';
+    html += `<tr><td>${u.name}</td><td>${u.side==='p'?'我':'敌'}</td><td>${u.x},${u.d}</td>`
+          + `<td>[${r.x0.toFixed(1)}, ${r.x1.toFixed(1)}] × [${r.y0.toFixed(1)}, ${r.y1.toFixed(1)}]</td>`
+          + `<td>${sw.toFixed(2)}×${sh.toFixed(2)}</td><td>${Math.round(u.ratio*100)}%</td>`
+          + `<td class="${cls}">${st}</td><td>${topTxt}</td></tr>`;
+  }
+  html += '</table>';
+  $('readout').innerHTML = html;
+}
+
+/* ---------- 主循环 ---------- */
+let uiClock = 0;
+function loop(ts){
+  if(!last) last = ts;
+  let dt = (ts-last)/1000; last = ts;
+  dt = Math.min(dt, 0.05);
+  if(!paused && !over) update(dt);
+  uiClock += dt;
+  if(uiClock>0.2){ uiClock=0; updateReadout(); }
+  drawBG(); drawSC();
+  requestAnimationFrame(loop);
+}
+
+/* ---------- 控制 ---------- */
+function syncTypeBtns(){
+  $('tpt').classList.toggle('on', lampType==='point');
+  $('tln').classList.toggle('on', lampType==='line');
+}
+function setLamp(type, free){
+  if(type===lampType) return;
+  if(!free && oil<=0){ addLog('没油了：换型要 1 灯油（演示里油不回，重来可复位）。'); return; }
+  if(!free) oil--;
+  lampType = type;
+  recompute(); updateHud(); updateReadout(); syncTypeBtns();
+  addLog(`换型 → ${type==='point'?'点光':'线光'}（${free?'免费':'−1 油'}）：全场影块与锚点重算。`);
+}
+$('tpt').onclick = ()=>setLamp('point');
+$('tln').onclick = ()=>setLamp('line');
+function moveL(delta){
+  const nl = Math.min(10, Math.max(1, L+delta));
+  if(nl===L) return;
+  L = nl;
+  recompute();
+  addLog(`挪灯 → L=${L}（演示免费）：全场影图重剪。`);
+  updateHud(); updateReadout();
+}
+$('lm').onclick = ()=>moveL(-1);
+$('lp').onclick = ()=>moveL(1);
+$('pause').onclick = ()=>{
+  paused = !paused;
+  $('pause').textContent = paused ? '继续' : '暂停';
+  $('pause').classList.toggle('on', paused);
+};
+$('reset').onclick = ()=>{ reset(); last = 0; };
+window.addEventListener('keydown', e=>{
+  if(e.key==='ArrowLeft') moveL(-1);
+  if(e.key==='ArrowRight') moveL(1);
+  if(e.key===' '){ e.preventDefault(); $('pause').click(); }
+});
+
+reset();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
